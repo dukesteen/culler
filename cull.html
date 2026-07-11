@@ -68,8 +68,23 @@
   .stage img{display:block;max-width:100%;max-height:100%;object-fit:contain;
     transform-origin:center center;will-change:transform;
     -webkit-user-drag:none;user-select:none;-webkit-user-select:none}
-  /* navigator / minimap */
-  .minimap{position:absolute;top:14px;left:14px;z-index:6;width:180px;border-radius:6px;
+  /* exposure inspector + navigator */
+  .photo-info{position:absolute;top:14px;left:14px;z-index:6;width:240px;display:flex;
+    flex-direction:column;gap:9px;pointer-events:none}
+  .exposure{overflow:hidden;border:1px solid rgba(255,255,255,.18);border-radius:7px;
+    background:rgba(14,14,16,.78);box-shadow:0 4px 16px rgba(0,0,0,.35);backdrop-filter:blur(8px)}
+  .hist-wrap{position:relative}
+  .histogram{display:block;width:100%;height:88px;background:#0a0a0c}
+  .channels{position:absolute;right:7px;top:6px;display:flex;gap:5px;font-family:var(--mono);
+    font-size:10px;font-weight:700;line-height:1;text-shadow:0 1px 2px #000}
+  .channels .r{color:#ff6868}.channels .g{color:#62dc83}.channels .b{color:#6da2ff}
+  .settings{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid rgba(255,255,255,.12);
+    font-family:var(--mono);font-size:12px;line-height:1.2}
+  .setting{padding:8px 4px;text-align:center;min-width:0;border-left:1px solid rgba(255,255,255,.09)}
+  .setting:first-child{border-left:0}
+  .setting .val{display:block;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .setting .lbl{display:block;color:var(--faint);font-size:9px;letter-spacing:.08em;text-transform:uppercase;margin-top:3px}
+  .minimap{position:relative;z-index:6;width:240px;border-radius:7px;pointer-events:auto;
     overflow:hidden;border:1px solid rgba(255,255,255,.25);box-shadow:0 4px 16px rgba(0,0,0,.5);
     cursor:crosshair;background:#000;line-height:0}
   .minimap img{display:block;width:100%;height:auto;opacity:.85}
@@ -81,7 +96,7 @@
     color:var(--muted);background:rgba(14,14,16,.6);padding:6px 9px;border-radius:6px;
     backdrop-filter:blur(6px);pointer-events:none}
   .meta .name{color:var(--text)}
-  .badge{position:absolute;top:14px;left:14px;z-index:5;font-family:var(--mono);font-size:11px;
+  .badge{position:absolute;top:14px;left:264px;z-index:5;font-family:var(--mono);font-size:11px;
     letter-spacing:.1em;text-transform:uppercase;padding:5px 9px;border-radius:6px;font-weight:600}
   /* orientation tool */
   .orient{position:absolute;top:14px;right:14px;z-index:7;display:flex;gap:3px;
@@ -190,7 +205,21 @@
       <button id="rotLock" class="lock" title="Lock this orientation for every photo">🔓</button>
     </div>
     <div class="meta" id="meta" hidden><span class="name" id="metaName"></span> <span id="metaPos"></span></div>
-    <div class="minimap" id="minimap" hidden><img id="mmImg" alt="" draggable="false"><div class="mmview" id="mmView"></div></div>
+    <div class="photo-info" id="photoInfo" hidden>
+      <div class="exposure">
+        <div class="hist-wrap">
+          <canvas class="histogram" id="histogram" width="480" height="176" aria-label="RGB and luminance histogram"></canvas>
+          <div class="channels" aria-hidden="true"><span class="r">R</span><span class="g">G</span><span class="b">B</span></div>
+        </div>
+        <div class="settings" id="settings">
+          <div class="setting"><span class="val" id="setShutter">—</span><span class="lbl">Shutter</span></div>
+          <div class="setting"><span class="val" id="setAperture">—</span><span class="lbl">Aperture</span></div>
+          <div class="setting"><span class="val" id="setIso">—</span><span class="lbl">ISO</span></div>
+          <div class="setting"><span class="val" id="setFocal">—</span><span class="lbl">Focal</span></div>
+        </div>
+      </div>
+      <div class="minimap" id="minimap" hidden><img id="mmImg" alt="" draggable="false"><div class="mmview" id="mmView"></div></div>
+    </div>
   </div>
   <div class="grid" id="grid" hidden></div>
 </main>
@@ -257,7 +286,7 @@ async function openFolder(){
   for(const b of ['btnGrid','btnMove','btnDel']) $(b).disabled = allItems.length===0;
   buildFolderList();
   if(allItems.length) selectFolder(folders[0].path);
-  else { film.classList.add('hidden'); $('orient').hidden=true; updateCounts(); }
+  else { film.classList.add('hidden'); $('orient').hidden=true; $('photoInfo').hidden=true; updateCounts(); }
 }
 
 /* ---------- folder sidebar ---------- */
@@ -372,6 +401,93 @@ function readExifOrientation(b){
     for(let i=0;i+6<cap;i++) if(b[i]===0x45&&b[i+1]===0x78&&b[i+2]===0x69&&b[i+3]===0x66&&b[i+4]===0&&b[i+5]===0){ t=i+6; break; }
   }
   return tiffOrientation(b,t)||1;
+}
+
+/* Read the small set of EXIF values useful while culling. This deliberately
+   uses the same dependency-free TIFF reader as orientation so JPEG and most
+   RAW containers work offline without uploading the photo or loading a lib. */
+function tiffExposure(b,t){
+  const n=b.length;
+  if(t<0||t+8>n) return null;
+  const le=b[t]===0x49&&b[t+1]===0x49;
+  if(!le&&!(b[t]===0x4D&&b[t+1]===0x4D)) return null;
+  const u16=o=>o+2<=n?(le?(b[o]|b[o+1]<<8):(b[o]<<8|b[o+1])):0;
+  const u32=o=>o+4<=n?(le?((b[o]|b[o+1]<<8|b[o+2]<<16|b[o+3]<<24)>>>0):((b[o]<<24|b[o+1]<<16|b[o+2]<<8|b[o+3])>>>0)):0;
+  const i32=o=>{ const v=u32(o); return v>0x7fffffff?v-0x100000000:v; };
+  if(u16(t+2)!==42) return null;
+  const sizes={1:1,2:1,3:2,4:4,5:8,7:1,9:4,10:8};
+  const value=(ent,type,count)=>{
+    const bytes=(sizes[type]||0)*count;
+    if(!bytes) return null;
+    const p=bytes<=4?ent+8:t+u32(ent+8);
+    if(p<0||p+Math.min(bytes,8)>n) return null;
+    if(type===3) return u16(p);
+    if(type===4) return u32(p);
+    if(type===9) return i32(p);
+    if(type===5){ const d=u32(p+4); return d?u32(p)/d:null; }
+    if(type===10){ const d=i32(p+4); return d?i32(p)/d:null; }
+    return null;
+  };
+  const out={shutter:null,aperture:null,iso:null,focal:null,bias:null};
+  const seen=new Set(), queue=[u32(t+4)];
+  while(queue.length){
+    const rel=queue.shift(), off=t+rel;
+    if(!rel||seen.has(rel)||off+2>n) continue;
+    seen.add(rel);
+    const count=Math.min(u16(off),4096);
+    if(off+2+count*12>n) continue;
+    for(let i=0;i<count;i++){
+      const ent=off+2+i*12, tag=u16(ent), type=u16(ent+2), num=u32(ent+4);
+      const v=value(ent,type,num);
+      if(tag===0x8769&&v) queue.push(v);                         // ExifIFDPointer
+      else if(tag===0x829A&&v!=null) out.shutter=v;             // ExposureTime
+      else if(tag===0x829D&&v!=null) out.aperture=v;            // FNumber
+      else if((tag===0x8827||tag===0x8833)&&v!=null) out.iso=v; // ISO / sensitivity
+      else if(tag===0x920A&&v!=null) out.focal=v;               // FocalLength
+      else if(tag===0x9204&&v!=null) out.bias=v;                // ExposureBiasValue
+    }
+  }
+  return Object.values(out).some(v=>v!=null)?out:null;
+}
+
+function exposureFromBytes(b){
+  const candidates=[];
+  const add=t=>{ const m=tiffExposure(b,t); if(m) candidates.push(m); };
+  if((b[0]===0x49&&b[1]===0x49)||(b[0]===0x4D&&b[1]===0x4D)) add(0);
+  if(b[0]===0xFF&&b[1]===0xD8){ const t=jpegExifTiff(b,0); if(t>=0) add(t); }
+  if(b[0]===0x46&&b[1]===0x55&&b[2]===0x4A&&b[3]===0x49&&b.length>88){
+    const jo=((b[84]<<24)|(b[85]<<16)|(b[86]<<8)|b[87])>>>0;
+    if(jo+4<b.length){ const t=jpegExifTiff(b,jo); if(t>=0) add(t); }
+  }
+  // Embedded EXIF blocks cover previews and CR3 CMT metadata not rooted at 0.
+  for(let i=0;i+10<b.length;i++){
+    if(b[i]===0x45&&b[i+1]===0x78&&b[i+2]===0x69&&b[i+3]===0x66&&b[i+4]===0&&b[i+5]===0){ add(i+6); i+=5; }
+    else if(b[i]===0x43&&b[i+1]===0x4D&&b[i+2]===0x54&&b[i+3]===0x31){ add(i+4); i+=3; }
+  }
+  return candidates.sort((a,b)=>Object.values(b).filter(v=>v!=null).length-Object.values(a).filter(v=>v!=null).length)[0]||null;
+}
+
+async function ensureExposure(item){
+  if(item.exposure!==undefined) return item.exposure;
+  if(item._exposureLoading) return item._exposureLoading;
+  item._exposureLoading=(async()=>{
+    try{
+      const file=await item.handle.getFile();
+      const bytes=new Uint8Array(await file.slice(0,Math.min(file.size,4<<20)).arrayBuffer());
+      item.exposure=exposureFromBytes(bytes);
+    }catch(_){ item.exposure=null; }
+    return item.exposure;
+  })();
+  return item._exposureLoading;
+}
+
+function formatShutter(v){
+  if(!(v>0)) return '—';
+  if(v>=1) return `${v>=10?Math.round(v):Math.round(v*10)/10}s`;
+  return `1/${Math.max(1,Math.round(1/v))}`;
+}
+function formatDecimal(v,digits=1){
+  return Number.isFinite(v)?Number(v.toFixed(digits)).toString():'—';
 }
 
 /* Decide how to present an extracted preview:
@@ -598,6 +714,79 @@ async function ensureUrl(item){
   return item._loading;
 }
 
+/* ---------- exposure inspector ---------- */
+function clearHistogram(){
+  const cv=$('histogram'), x=cv.getContext('2d');
+  x.globalCompositeOperation='source-over';
+  x.clearRect(0,0,cv.width,cv.height);
+  const g=x.createLinearGradient(0,0,cv.width,0);
+  g.addColorStop(0,'#111216'); g.addColorStop(1,'#27282d');
+  x.fillStyle=g; x.fillRect(0,0,cv.width,cv.height);
+  x.strokeStyle='rgba(255,255,255,.09)'; x.lineWidth=1;
+  for(let i=1;i<4;i++){ const px=Math.round(cv.width*i/4)+.5; x.beginPath(); x.moveTo(px,0); x.lineTo(px,cv.height); x.stroke(); }
+}
+
+function drawHistogram(){
+  const cv=$('histogram'), x=cv.getContext('2d');
+  clearHistogram();
+  if(photo.hidden||!photo.naturalWidth) return;
+  try{
+    const maxSide=320, scale=Math.min(1,maxSide/Math.max(photo.naturalWidth,photo.naturalHeight));
+    const sw=Math.max(1,Math.round(photo.naturalWidth*scale));
+    const sh=Math.max(1,Math.round(photo.naturalHeight*scale));
+    const sample=document.createElement('canvas'); sample.width=sw; sample.height=sh;
+    const sx=sample.getContext('2d',{willReadFrequently:true});
+    sx.drawImage(photo,0,0,sw,sh);
+    const data=sx.getImageData(0,0,sw,sh).data;
+    const luminance=new Uint32Array(256), red=new Uint32Array(256);
+    const green=new Uint32Array(256), blue=new Uint32Array(256);
+    for(let i=0;i<data.length;i+=4){
+      if(data[i+3]<16) continue;
+      const y=Math.min(255,Math.round(.2126*data[i]+.7152*data[i+1]+.0722*data[i+2]));
+      luminance[y]++; red[data[i]]++; green[data[i+1]]++; blue[data[i+2]]++;
+    }
+    // A high percentile keeps one hot pixel from flattening the useful shape.
+    const peaks=[...luminance,...red,...green,...blue].sort((a,b)=>a-b);
+    const peak=Math.max(1,peaks[Math.floor(peaks.length*.985)]);
+    function drawChannel(bins,fill,stroke){
+      const points=[];
+      for(let i=0;i<256;i++) points.push([i/255*cv.width,cv.height-Math.min(1,bins[i]/peak)*(cv.height-5)]);
+      x.beginPath(); x.moveTo(0,cv.height);
+      for(const [px,py] of points) x.lineTo(px,py);
+      x.lineTo(cv.width,cv.height); x.closePath(); x.fillStyle=fill; x.fill();
+      x.beginPath(); points.forEach(([px,py],i)=>i?x.lineTo(px,py):x.moveTo(px,py));
+      x.strokeStyle=stroke; x.lineWidth=1.3; x.stroke();
+    }
+    drawChannel(luminance,'rgba(210,214,224,.16)','rgba(235,238,245,.34)');
+    x.globalCompositeOperation='screen';
+    drawChannel(red,'rgba(235,45,52,.30)','rgba(255,84,89,.88)');
+    drawChannel(green,'rgba(31,185,77,.27)','rgba(82,225,116,.84)');
+    drawChannel(blue,'rgba(43,91,235,.34)','rgba(91,139,255,.92)');
+    x.globalCompositeOperation='source-over';
+  }catch(_){ /* an unreadable preview leaves the empty exposure scale */ }
+}
+
+async function updatePhotoInfo(item,seq,hasPreview){
+  $('photoInfo').hidden=false;
+  for(const id of ['setShutter','setAperture','setIso','setFocal']) $(id).textContent='—';
+  $('settings').removeAttribute('title');
+  clearHistogram();
+  const metaPromise=ensureExposure(item);
+  if(hasPreview){
+    try{ await photo.decode(); }catch(_){ }
+    if(seq===showSeq) drawHistogram();
+  }
+  const m=await metaPromise;
+  if(seq!==showSeq) return;
+  if(m){
+    $('setShutter').textContent=formatShutter(m.shutter);
+    $('setAperture').textContent=m.aperture>0?`ƒ/${formatDecimal(m.aperture)}`:'—';
+    $('setIso').textContent=m.iso>0?formatDecimal(m.iso,0):'—';
+    $('setFocal').textContent=m.focal>0?`${formatDecimal(m.focal)}mm`:'—';
+    if(m.bias!=null) $('settings').title=`Exposure compensation ${m.bias>0?'+':''}${formatDecimal(m.bias)} EV`;
+  }
+}
+
 /* ---------- single (loupe) view ---------- */
 async function show(i){
   if(!items.length) return;
@@ -616,6 +805,7 @@ async function show(i){
   $('metaName').textContent=item.path;
   $('metaPos').textContent=`· ${cur+1}/${items.length}`+(url==='NONE'?' · no preview':'');
   $('meta').hidden=false;
+  updatePhotoInfo(item,seq,!!(dUrl&&dUrl!=='NONE'));
   updateFlagUI();
   highlightFilmstrip();
   // preload neighbours
@@ -943,7 +1133,7 @@ function removeItems(toRemove){
   buildFolderList();
   if(!allItems.length){
     items=[]; cur=0;
-    photo.hidden=true; $('meta').hidden=true; $('badge').hidden=true; $('flagbar').className='flagbar';
+    photo.hidden=true; $('meta').hidden=true; $('photoInfo').hidden=true; $('badge').hidden=true; $('flagbar').className='flagbar';
     film.classList.add('hidden'); $('empty').hidden=false; $('sidebar').classList.add('hidden'); $('orient').hidden=true;
     for(const b of ['btnGrid','btnMove','btnDel']) $(b).disabled=true;
     updateCounts(); return;

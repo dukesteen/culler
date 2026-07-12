@@ -236,7 +236,7 @@
       <kbd>U</kbd> / <kbd>0</kbd><dd>Remove flag</dd>
       <kbd>←</kbd> / <kbd>→</kbd><dd>Previous / next photo</dd>
       <kbd>Z</kbd> / <kbd>Space</kbd><dd>Toggle 1:1 zoom · click a spot to zoom there, drag to pan, sideways-scroll to scale, navigator box to jump</dd>
-      <kbd>scroll</kbd><dd>Vertical scrolls the gallery · horizontal zooms the photo</dd>
+      <kbd>scroll</kbd><dd>Vertical scrolls the gallery (pans the photo when zoomed) · horizontal zooms the photo</dd>
       <kbd>lock</kbd><dd>Zoom level + spot carry to the next photo (Esc to release)</dd>
       <kbd>G</kbd><dd>Toggle grid / single view</dd>
       <kbd>R</kbd> / <kbd>⇧R</kbd><dd>Rotate right / left (top-right tool; lock 🔒 applies to all)</dd>
@@ -1051,7 +1051,7 @@ stage.addEventListener('pointerup',e=>{
 stage.addEventListener('pointercancel',()=>{ zoom.dragging=false; stage.classList.remove('grabbing'); });
 stage.addEventListener('dragstart',e=>e.preventDefault());   // belt-and-suspenders vs. native image drag
 
-/* Wheel: vertical scrolls the gallery (next/prev), horizontal zooms the photo. */
+/* Wheel: vertical scrolls the gallery (or pans the photo when zoomed), horizontal zooms the photo. */
 let wheelAcc=0;
 stage.addEventListener('wheel',e=>{
   if(viewGrid||photo.hidden) return;
@@ -1065,10 +1065,14 @@ stage.addEventListener('wheel',e=>{
     }
     const r=stage.getBoundingClientRect();
     zoomAt(e.clientX-r.left-zoom._b.sw/2, e.clientY-r.top-zoom._b.sh/2, zoom.scale*Math.exp(-delta*0.0006));
-  }else if(e.deltaY){                                   // vertical wheel → step through gallery
-    if(Math.sign(e.deltaY)!==Math.sign(wheelAcc)) wheelAcc=0;
-    wheelAcc+=e.deltaY;
-    if(Math.abs(wheelAcc)>=50){ show(cur+(wheelAcc>0?1:-1)); wheelAcc=0; }
+  }else if(e.deltaY){
+    if(zoom.on){                                         // zoomed in → vertical wheel pans the photo
+      zoom.ty-=e.deltaY; applyZoom();
+    }else{                                               // vertical wheel → step through gallery
+      if(Math.sign(e.deltaY)!==Math.sign(wheelAcc)) wheelAcc=0;
+      wheelAcc+=e.deltaY;
+      if(Math.abs(wheelAcc)>=50){ show(cur+(wheelAcc>0?1:-1)); wheelAcc=0; }
+    }
   }
 },{passive:false});
 

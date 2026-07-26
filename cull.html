@@ -237,6 +237,7 @@
       <kbd>←</kbd> / <kbd>→</kbd><dd>Previous / next photo</dd>
       <kbd>Z</kbd> / <kbd>Space</kbd><dd>Toggle 1:1 zoom · click a spot to zoom there, drag to pan, sideways-scroll to scale, navigator box to jump</dd>
       <kbd>scroll</kbd><dd>Vertical scrolls the gallery (pans the photo when zoomed) · horizontal zooms the photo</dd>
+      <kbd>pinch</kbd><dd>Trackpad pinch zooms the photo around the pointer · pinch fully out to return to fit</dd>
       <kbd>lock</kbd><dd>Zoom level + spot carry to the next photo (Esc to release)</dd>
       <kbd>G</kbd><dd>Toggle grid / single view</dd>
       <kbd>R</kbd> / <kbd>⇧R</kbd><dd>Rotate right / left (top-right tool; lock 🔒 applies to all)</dd>
@@ -997,6 +998,18 @@ function zoomAt(px,py,ns){                     // anchor image point under (px,p
   zoom.scale=ns; zoom.tx=px-u*ns; zoom.ty=py-v*ns;
   applyZoom();
 }
+/* Scale by a multiplicative factor around a point in client (viewport) coords.
+   Shared by the sideways wheel, the trackpad pinch and Safari's gesture events.
+   From fit we grow out of scale 1 so a pinch has no jump-to-100% step. */
+function zoomBy(cx,cy,factor){
+  if(photo.hidden||!photo.naturalWidth) return;
+  if(!zoom.on){
+    if(factor<=1) return;                      // already at fit, pinching further out does nothing
+    beginZoom(); zoom.scale=1; zoom.tx=0; zoom.ty=0;
+  }
+  const b=zoom._b, r=stage.getBoundingClientRect();
+  zoomAt(cx-r.left-b.sw/2, cy-r.top-b.sh/2, zoom.scale*factor);
+}
 
 /* navigator: draw the viewport rectangle over the thumbnail */
 function drawMinimap(){
@@ -1051,20 +1064,18 @@ stage.addEventListener('pointerup',e=>{
 stage.addEventListener('pointercancel',()=>{ zoom.dragging=false; stage.classList.remove('grabbing'); });
 stage.addEventListener('dragstart',e=>e.preventDefault());   // belt-and-suspenders vs. native image drag
 
-/* Wheel: vertical scrolls the gallery (or pans the photo when zoomed), horizontal zooms the photo. */
+/* Wheel: vertical scrolls the gallery (or pans the photo when zoomed), horizontal zooms the photo.
+   A macOS trackpad pinch arrives here too, as a wheel event with ctrlKey set (Chrome, Edge,
+   Firefox — Safari uses the gesture events below), so it is checked first. */
 let wheelAcc=0;
 stage.addEventListener('wheel',e=>{
   if(viewGrid||photo.hidden) return;
-  e.preventDefault();
-  if(Math.abs(e.deltaX)>Math.abs(e.deltaY)){            // sideways wheel → zoom
-    if(!photo.naturalWidth) return;
-    const delta=e.deltaX;
-    if(!zoom.on){                                       // start from fit and grow gradually (no jump)
-      if(delta>=0) return;
-      beginZoom(); zoom.scale=1; zoom.tx=0; zoom.ty=0;
-    }
-    const r=stage.getBoundingClientRect();
-    zoomAt(e.clientX-r.left-zoom._b.sw/2, e.clientY-r.top-zoom._b.sh/2, zoom.scale*Math.exp(-delta*0.0006));
+  e.preventDefault();                                   // also stops the browser's own page zoom
+  if(e.ctrlKey){                                        // trackpad pinch (or ctrl+wheel) → zoom the photo
+    const dy=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?stage.clientHeight:1);
+    zoomBy(e.clientX,e.clientY,Math.exp(-dy*0.01));
+  }else if(Math.abs(e.deltaX)>Math.abs(e.deltaY)){      // sideways wheel → zoom
+    zoomBy(e.clientX,e.clientY,Math.exp(-e.deltaX*0.0006));
   }else if(e.deltaY){
     if(zoom.on){                                         // zoomed in → vertical wheel pans the photo
       zoom.ty-=e.deltaY; applyZoom();
@@ -1075,6 +1086,22 @@ stage.addEventListener('wheel',e=>{
     }
   }
 },{passive:false});
+
+/* Safari reports a trackpad pinch as gesture events carrying an absolute scale
+   since the gesture began, so each step is the ratio against the previous one. */
+let gScale=1;
+stage.addEventListener('gesturestart',e=>{
+  if(viewGrid||photo.hidden) return;
+  e.preventDefault(); gScale=e.scale>0?e.scale:1;
+});
+stage.addEventListener('gesturechange',e=>{
+  if(viewGrid||photo.hidden) return;
+  e.preventDefault();
+  const s=e.scale>0?e.scale:1;
+  zoomBy(e.clientX,e.clientY,s/gScale);
+  gScale=s;
+});
+stage.addEventListener('gestureend',e=>{ e.preventDefault(); gScale=1; });
 
 /* navigator interactions — drag the box to pan, click to jump */
 let mmDrag=false;

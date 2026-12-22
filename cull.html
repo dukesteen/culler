@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Cull — RAW photo sorter</title>
+<title>Cull — RAW photo and video sorter</title>
 <style>
   :root{
     --bg:#0e0e10; --panel:#16161a; --panel-2:#1e1e23; --line:#2a2a30;
@@ -68,6 +68,10 @@
   .stage img{display:block;max-width:100%;max-height:100%;object-fit:contain;
     transform-origin:center center;will-change:transform;
     -webkit-user-drag:none;user-select:none;-webkit-user-select:none}
+  .stage video{width:100%;height:100%;object-fit:contain}
+  .stage.is-video .meta{top:14px;bottom:auto;max-width:calc(100% - 122px);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .stage.is-video .badge{left:auto;right:14px}
   /* exposure inspector + navigator */
   .photo-info{position:absolute;top:14px;left:14px;z-index:6;width:240px;display:flex;
     flex-direction:column;gap:9px;pointer-events:none}
@@ -117,8 +121,9 @@
 
   /* grid / contact sheet */
   .grid{position:absolute;inset:0;overflow-y:auto;padding:14px;
-    display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;align-content:start}
-  .cell{position:relative;aspect-ratio:3/2;background:var(--panel);border-radius:6px;overflow:hidden;
+    display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));
+    grid-auto-rows:max-content;gap:8px;align-content:start}
+  .cell{position:relative;width:100%;aspect-ratio:3/2;background:var(--panel);border-radius:6px;overflow:hidden;
     border:2px solid transparent}
   .cell.cur{border-color:var(--sel)}
   .cell img{width:100%;height:100%;object-fit:cover;display:block}
@@ -140,6 +145,8 @@
   footer.hidden{display:none}
   .thumb{position:relative;flex:0 0 auto;width:84px;height:56px;border-radius:5px;overflow:hidden;
     background:var(--panel-2);border:2px solid transparent;cursor:pointer}
+  /* Swap the 3:2 crop before rotating a thumbnail by 90 or 270 degrees. */
+  .thumb img.quarter-turn,.cell img.quarter-turn{position:absolute;inset:0;margin:auto;width:66.667%;height:150%}
   .thumb.cur{border-color:var(--sel)}
   .thumb img{width:100%;height:100%;object-fit:cover;display:block}
   .thumb .ph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;
@@ -147,13 +154,16 @@
   .thumb.pick::after,.thumb.reject::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px}
   .thumb.pick::after{background:var(--pick)} .thumb.reject::after{background:var(--reject)}
   .thumb.reject img{opacity:.45}
+  .thumb[data-duration]::before,.cell[data-duration]::before{
+    content:"▶ " attr(data-duration);position:absolute;top:4px;left:4px;z-index:1;
+    background:rgba(0,0,0,.72);color:#fff;font:10px var(--mono);padding:2px 4px;border-radius:4px}
 
   /* help overlay */
   .help{position:fixed;inset:0;background:rgba(8,8,10,.86);backdrop-filter:blur(4px);z-index:50;
     display:none;align-items:center;justify-content:center}
   .help.open{display:flex}
   .help .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:24px 28px;
-    width:min(420px,90vw)}
+    width:min(460px,90vw);max-height:95vh;overflow-y:auto}
   .help h2{font-size:16px;margin-bottom:16px;letter-spacing:.02em}
   .help dl{display:grid;grid-template-columns:auto 1fr;gap:9px 16px;font-size:13px;align-items:baseline}
   .help kbd{font-family:var(--mono);font-size:12px;background:var(--panel-2);border:1px solid var(--line);
@@ -187,16 +197,21 @@
 <div class="work">
 <aside class="sidebar hidden" id="sidebar"></aside>
 <main>
-  <div class="stage" id="stage">
+  <div class="stage" id="stage" tabindex="-1">
     <div class="empty" id="empty">
-      <h1>Open a folder of photos to start culling</h1>
-      <p>Pulls the full-size JPEG preview embedded in RAW files (CR2, CR3, NEF, ARW, RAF, DNG, ORF, RW2…),
-         plus regular JPEG/PNG/WebP/TIFF at full resolution. Runs entirely offline — files never leave your disk.</p>
-      <p class="keys">P pick · X reject · U unflag · ← → move · Z zoom · G grid · ? shortcuts</p>
+      <h1>Open a folder of photos or videos</h1>
+      <p>Review Canon RAW and C-RAW, other RAW photos, regular images and videos your browser can play.
+         Cull works offline and keeps files on your disk.</p>
+      <p class="keys">P pick · X reject · U unflag · ← → move · Z zoom · Space play/pause · G grid · ? shortcuts</p>
       <button class="btn primary" id="btnOpen2">Open folder</button>
     </div>
     <div class="flagbar" id="flagbar"></div>
-    <img id="photo" alt="" hidden draggable="false">
+    <img id="photo" alt="" hidden draggable="false" decoding="async">
+    <video id="video" hidden controls playsinline preload="auto"></video>
+    <div class="empty" id="videoError" hidden role="status">
+      <h1>Can't play this video</h1>
+      <p>The file may be unreadable or use a codec this browser doesn't support. You can still flag it or move to the next file.</p>
+    </div>
     <div class="badge" id="badge" hidden></div>
     <div class="orient" id="orient" hidden>
       <button id="rotL" title="Rotate left (R)">↺</button>
@@ -233,14 +248,15 @@
     <dl>
       <kbd>P</kbd><dd>Flag as pick</dd>
       <kbd>X</kbd><dd>Flag as reject</dd>
-      <kbd>U</kbd> / <kbd>0</kbd><dd>Remove flag</dd>
-      <kbd>←</kbd> / <kbd>→</kbd><dd>Previous / next photo</dd>
-      <kbd>Z</kbd> / <kbd>Space</kbd><dd>Toggle 1:1 zoom · click a spot to zoom there, drag to pan, sideways-scroll to scale, navigator box to jump</dd>
+      <kbd>U / 0</kbd><dd>Remove flag</dd>
+      <kbd>← / →</kbd><dd>Previous / next file</dd>
+      <kbd>Space</kbd><dd>Play or pause a video · toggle zoom on a photo</dd>
+      <kbd>Z</kbd><dd>Toggle 1:1 zoom · click a spot to zoom there, drag to pan, sideways-scroll to scale, navigator box to jump</dd>
       <kbd>scroll</kbd><dd>Vertical scrolls the gallery (pans the photo when zoomed) · horizontal zooms the photo</dd>
       <kbd>pinch</kbd><dd>Trackpad pinch zooms the photo around the pointer · pinch fully out to return to fit</dd>
       <kbd>lock</kbd><dd>Zoom level + spot carry to the next photo (Esc to release)</dd>
       <kbd>G</kbd><dd>Toggle grid / single view</dd>
-      <kbd>R</kbd> / <kbd>⇧R</kbd><dd>Rotate right / left (top-right tool; lock 🔒 applies to all)</dd>
+      <kbd>R / ⇧R</kbd><dd>Rotate photo right / left (lock 🔒 applies to all photos)</dd>
       <kbd>Esc</kbd><dd>Stop zoom (clears the locked level) or exit grid</dd>
     </dl>
     <button class="btn close" id="btnCloseHelp">Close</button>
@@ -251,15 +267,16 @@
 <script>
 const RAW_EXT = ['cr2','cr3','crw','nef','nrw','arw','srf','sr2','raf','rw2','orf','dng','pef','raw','3fr','erf','kdc','mrw','x3f'];
 const IMG_EXT = ['jpg','jpeg','png','webp','gif','bmp','avif','tif','tiff'];
+const VIDEO_EXT = ['mp4','mov','m4v','webm','mkv','avi','ogv','3gp','mts','m2ts','mpg','mpeg'];
 
 const $ = id => document.getElementById(id);
-const stage=$('stage'), photo=$('photo'), grid=$('grid'), film=$('filmstrip');
+const stage=$('stage'), photo=$('photo'), video=$('video'), grid=$('grid'), film=$('filmstrip');
 
 let dirHandle=null;
-let allItems=[];       // every photo found, across all folders
-let folders=[];        // [{path, count}] — one entry per folder containing photos
+let allItems=[];       // all photos and videos, across all folders
+let folders=[];        // [{path, count}] — one entry per non-empty folder
 let curFolder='';      // relative path of the folder currently shown
-let items=[];          // {name, path, dir, handle, parent, kind, flag:-1|0|1, url, el(thumb), gcell} for curFolder
+let items=[];          // photos and videos in curFolder
 let cur=0;
 let viewGrid=false;
 let zoom={on:false,scale:1,tx:0,ty:0,max:1,one:1,_b:null,
@@ -277,7 +294,9 @@ async function openFolder(){
   try{ dirHandle = await window.showDirectoryPicker({mode:'readwrite'}); }
   catch(e){ return; }
 
-  allItems=[]; items=[]; cur=0;
+  allItems.forEach(releaseItem);
+  allItems=[];
+  resetView();
   $('folderName').textContent = dirHandle.name;
   try{ await collect(dirHandle, ''); }
   catch(e){ console.error(e); toast('Could not read this folder'); }
@@ -287,7 +306,7 @@ async function openFolder(){
   for(const b of ['btnGrid','btnMove','btnDel']) $(b).disabled = allItems.length===0;
   buildFolderList();
   if(allItems.length) selectFolder(folders[0].path);
-  else { film.classList.add('hidden'); $('orient').hidden=true; $('photoInfo').hidden=true; updateCounts(); }
+  else updateCounts();
 }
 
 /* ---------- folder sidebar ---------- */
@@ -340,9 +359,10 @@ async function collect(handle, prefix){
       let kind=null;
       if(RAW_EXT.includes(ext)) kind='raw';
       else if(IMG_EXT.includes(ext)) kind='image';
+      else if(VIDEO_EXT.includes(ext)) kind='video';
       if(!kind) continue;
       allItems.push({name:entry.name, path:prefix+entry.name, dir:prefix, handle:entry, parent:handle,
-                  kind, flag:0, url:null, el:null, gcell:null});
+                  kind, ext, flag:0, el:null, gcell:null});
     }catch(e){ console.warn('skipped', entry&&entry.name, e); }
   }
 }
@@ -549,6 +569,10 @@ async function displayUrl(item, baseUrl){
   if(item._rotLoading && item._rotLoading.q===q && item._rotLoading.base===baseUrl) return item._rotLoading.p;
   const p=(async()=>{
     const url=await rotateUrl(baseUrl, q);
+    if(item.disposed || item._rotLoading?.p!==p){
+      URL.revokeObjectURL(url);
+      return baseUrl;
+    }
     if(item._rot) URL.revokeObjectURL(item._rot.url);
     item._rot={base:baseUrl, q, url};
     item._rotLoading=null;
@@ -607,112 +631,224 @@ function indexOf4(b,s){                                  // find a 4-char box/at
   for(let i=0;i+3<b.length;i++) if(b[i]===a&&b[i+1]===c&&b[i+2]===d&&b[i+3]===e) return i;
   return -1;
 }
-/* CR2 is TIFF: IFD0 holds the full-size JPEG preview (Compression=6) via
-   StripOffset/StripByteCount, and the orientation tag. */
-async function extractCR2(file){
-  const h=new Uint8Array(await file.slice(0,65536).arrayBuffer());
-  const le=h[0]===0x49;
-  if(!((h[0]===0x49&&h[1]===0x49&&h[2]===0x2A)||(h[0]===0x4D&&h[1]===0x4D&&h[3]===0x2A))) return null;
-  if(!(h[8]===0x43&&h[9]===0x52)) return null;           // "CR" magic at offset 8 → CR2
-  const u16=o=> le?(h[o]|h[o+1]<<8):(h[o]<<8|h[o+1]);
-  const u32=o=> le?((h[o]|h[o+1]<<8|h[o+2]<<16|h[o+3]<<24)>>>0):(((h[o]<<24|h[o+1]<<16|h[o+2]<<8|h[o+3])>>>0));
-  const ifd0=u32(4);
-  if(ifd0+2>h.length) return null;
-  const count=u16(ifd0);
-  if(ifd0+2+count*12>h.length) return null;
-  let orientation=1, comp=0, soff=0, slen=0;
-  for(let e=0;e<count;e++){
-    const ent=ifd0+2+e*12, tag=u16(ent);
-    if(tag===0x0103) comp=u16(ent+8);
-    else if(tag===0x0111) soff=u32(ent+8);
-    else if(tag===0x0117) slen=u32(ent+8);
-    else if(tag===0x0112){ const v=u16(ent+8); if(v>=1&&v<=8) orientation=v; }
-  }
-  if(comp!==6||!soff||!slen||soff+slen>file.size) return null;
-  const blob=file.slice(soff,soff+slen,'image/jpeg');
-  const headLen=Math.min(slen,65536);
-  const head=new Uint8Array(await file.slice(soff,soff+headLen).arrayBuffer());
-  if(head[0]!==0xFF||head[1]!==0xD8) return null;        // must be a real JPEG, not the lossless RAW
-  return {blob,orientation,head};
-}
-/* CR3 is ISO-BMFF (MP4-like boxes): orientation lives in moov→…→CMT1 (a TIFF
-   block); the full preview JPEG lives in a top-level uuid box's PRVW atom. */
-async function extractCR3(file){
-  const size=file.size, moov=[], uuids=[];
-  let pos=0, guard=0;
-  while(pos+8<=size && guard++<64){
-    const dv=new DataView(await file.slice(pos,pos+16).arrayBuffer());
-    let bsize=dv.getUint32(0), hsize=8;
-    const type=String.fromCharCode(dv.getUint8(4),dv.getUint8(5),dv.getUint8(6),dv.getUint8(7));
-    if(bsize===1){ bsize=Number(dv.getBigUint64(8)); hsize=16; }
-    else if(bsize===0){ bsize=size-pos; }
-    if(bsize<hsize) break;
-    if(type==='moov') moov.push([pos+hsize, bsize-hsize]);
-    else if(type==='uuid') uuids.push([pos, bsize]);
-    pos+=bsize;
-  }
-  let orientation=1;
-  if(moov.length){
-    const [mo,ml]=moov[0];
-    const mb=new Uint8Array(await file.slice(mo,mo+Math.min(ml,1<<20)).arrayBuffer());
-    const ci=indexOf4(mb,'CMT1');
-    if(ci>=4){
-      const csize=(mb[ci-4]<<24|mb[ci-3]<<16|mb[ci-2]<<8|mb[ci-1])>>>0;
-      const end=csize>4?Math.min(mb.length,ci-4+csize):mb.length;
-      orientation=readExifOrientation(mb.subarray(ci+4,end));
-    }
-  }
-  for(const [uo,us] of uuids){
-    const ub=new Uint8Array(await file.slice(uo,uo+Math.min(us,8<<20)).arrayBuffer());
-    const pi=indexOf4(ub,'PRVW');
-    if(pi<0) continue;
-    let j=pi; while(j+2<ub.length && !(ub[j]===0xFF&&ub[j+1]===0xD8&&ub[j+2]===0xFF)) j++;
-    if(j+2>=ub.length) continue;
-    let k=j+2; while(k+1<ub.length && !(ub[k]===0xFF&&ub[k+1]===0xD9)) k++;
-    const end=Math.min(ub.length,k+2);
-    return {blob:new Blob([ub.subarray(j,end)],{type:'image/jpeg'}), orientation, head:ub.subarray(j,Math.min(end,j+65536))};
-  }
-  return null;
+// Keep only the JPEG, never the entire header buffer. Small thumbnails are
+// already in memory, while large previews can stay on disk until selected.
+function canonJpeg(file,h,start,len){
+  if(!start||!(len>=4)||start+len>file.size) return null;
+  if(start+2<=h.length && (h[start]!==0xff||h[start+1]!==0xd8)) return null;
+  if(start+len<=h.length) return new Blob([h.subarray(start,start+len)],{type:'image/jpeg'});
+  return file.slice(start,start+len,'image/jpeg');
 }
 
-/* limit concurrent reads so a large grid doesn't pull every RAW into memory at once */
-let active=0; const waitQ=[];
-const gate =()=>active<3?(active++,Promise.resolve()):new Promise(r=>waitQ.push(()=>{active++;r();}));
-const ungate=()=>{ active--; const next=waitQ.shift(); if(next) next(); };
+/* CR2: IFD0 holds the large JPEG strip, IFD1 points at the camera thumbnail. */
+function extractCR2(file,h){
+  if(h[8]!==0x43||h[9]!==0x52) return null;
+  const le=h[0]===0x49, dv=new DataView(h.buffer);
+  const u16=o=>dv.getUint16(o,le), u32=o=>dv.getUint32(o,le);
+  function tags(off){
+    const out={};
+    if(!off||off+2>h.length) return out;
+    const end=off+2+12*u16(off);
+    if(end+4>h.length) return out;
+    for(let i=off+2;i<end;i+=12) out[u16(i)]=u16(i+2)===3?u16(i+8):u32(i+8);
+    out.next=u32(end);
+    return out;
+  }
+  const main=tags(u32(4)), small=tags(main.next);
+  return {
+    orientation:main[0x112]||1, exposure:tiffExposure(h,0),
+    preview:main[0x103]===6 ? canonJpeg(file,h,main[0x111],main[0x117]) : null,
+    thumb:canonJpeg(file,h,small[0x201],small[0x202])
+  };
+}
 
-async function ensureUrl(item){
-  if(item.url) return item.url;
-  if(item._loading) return item._loading;
-  item._loading=(async()=>{
-    await gate();
-    try{
-      const file=await item.handle.getFile();
-      if(item.kind==='image'){
-        item.url=URL.createObjectURL(file);                    // browser honours the file's own EXIF orientation
-      }else{
-        const ext=item.name.split('.').pop().toLowerCase();
-        let fast=null;
-        try{
-          if(ext==='cr2') fast=await extractCR2(file);
-          else if(ext==='cr3') fast=await extractCR3(file);
-        }catch(e){ fast=null; }                                // any trouble → generic path
-        if(fast){
-          item.url=await previewToUrl(fast.head, fast.blob, fast.orientation);
-        }else{
-          const buf=new Uint8Array(await file.arrayBuffer());  // generic: scan the whole file
-          const jpg=findLargestJpeg(buf);
-          if(!jpg) item.url='NONE';                            // big buffer is freed after this scope
-          else{
-            const head=buf.subarray(jpg.start, Math.min(buf.length, jpg.start+65536));
-            item.url=await previewToUrl(head, new Blob([buf.subarray(jpg.start,jpg.end)],{type:'image/jpeg'}), readExifOrientation(buf));
-          }
-        }
+/* CR3 (RAW and C-RAW): THMB, CMT1 and CMT2 are in moov. The PRVW JPEG
+   lives in a separate uuid box. Walk past large boxes by size, not by reading
+   their payloads. Usually all the offsets fit in the initial header read. */
+async function extractCR3(file,h){
+  const info={orientation:1};
+  async function bytes(pos,len){
+    if(pos+len<=h.length) return h.subarray(pos,pos+len);
+    return new Uint8Array(await file.slice(pos,pos+len).arrayBuffer());
+  }
+  let pos=0;
+  for(let n=0;n<64 && pos+8<=file.size;n++){
+    const box=await bytes(pos,Math.min(64,file.size-pos));
+    const dv=new DataView(box.buffer,box.byteOffset,box.length);
+    let size=dv.getUint32(0), header=8;
+    const type=String.fromCharCode(...box.subarray(4,8));
+    if(size===1){ size=Number(dv.getBigUint64(8)); header=16; }
+    else if(size===0) size=file.size-pos;
+    if(size<header||pos+size>file.size) break;
+    if(type==='moov'){
+      const m=await bytes(pos+header,Math.min(size-header,1<<20));
+      const c1=indexOf4(m,'CMT1'), c2=indexOf4(m,'CMT2'), t=indexOf4(m,'THMB');
+      if(c1>=0) info.orientation=tiffOrientation(m,c1+4)||1;
+      if(c2>=0) info.exposure=tiffExposure(m,c2+4);
+      if(t>=4 && t+20<=m.length){
+        const len=new DataView(m.buffer,m.byteOffset+t).getUint32(12);
+        if(t+20+len<=m.length) info.thumb=canonJpeg(file,h,pos+header+t+20,len);
       }
-    }catch(e){ item.url='NONE'; }
-    finally{ ungate(); }
-    return item.url;
-  })();
-  return item._loading;
+    }else if(type==='uuid'){
+      const p=indexOf4(box,'PRVW');
+      if(p>=4 && p+20<=box.length){
+        const len=dv.getUint32(p+16);
+        if(p+20+len<=size) info.preview=canonJpeg(file,h,pos+p+20,len);
+      }
+    }
+    if(info.preview && info.thumb) break;
+    pos+=size;
+  }
+  return info;
+}
+
+function canonInfo(item){
+  if(item.ext!=='cr2'&&item.ext!=='cr3') return null;
+  // Filmstrip, grid, loupe and inspector share the same in-flight read.
+  return item._canon??=(async()=>{
+    const file=await item.handle.getFile();
+    const h=new Uint8Array(await file.slice(0,160<<10).arrayBuffer());
+    const info=item.ext==='cr2'?extractCR2(file,h):await extractCR3(file,h);
+    if(info?.exposure) item.exposure=info.exposure;
+    return info;
+  })().catch(()=>null);
+}
+
+async function canonUrl(blob,orientation){
+  if(!(orientation>=2 && orientation<=8)) return URL.createObjectURL(blob);
+  const head=new Uint8Array(await blob.slice(0,65536).arrayBuffer());
+  if(jpegExifTiff(head,0)>=0) return previewToUrl(head,blob,orientation);
+  // Canon portrait previews often lack EXIF. Insert one orientation tag
+  // after JPEG SOI in the temporary blob so the browser rotates losslessly,
+  // without decoding and re-encoding a full camera frame on a canvas.
+  const exif=new Uint8Array([
+    0xff,0xe1,0,34, 69,120,105,102,0,0,  // APP1, Exif
+    73,73,42,0, 8,0,0,0, 1,0,           // little-endian TIFF, one IFD0 entry
+    0x12,1,3,0, 1,0,0,0, orientation,0,0,0, 0,0,0,0
+  ]);
+  return URL.createObjectURL(new Blob([blob.slice(0,2),exif,blob.slice(2)],{type:'image/jpeg'}));
+}
+
+// Limit the expensive fallback separately so even a burst of key presses
+// cannot read a whole folder of unrecognised RAW files into memory.
+let scans=0;
+const scanQueue=[];
+async function scanRaw(file){
+  if(scans>=2) await new Promise(resolve=>scanQueue.push(resolve));
+  scans++;
+  try{
+    const buf=new Uint8Array(await file.arrayBuffer());
+    const jpg=findLargestJpeg(buf);
+    if(!jpg) return 'NONE';
+    const head=buf.subarray(jpg.start,Math.min(jpg.end,jpg.start+65536));
+    return previewToUrl(head,file.slice(jpg.start,jpg.end,'image/jpeg'),readExifOrientation(buf));
+  }finally{
+    scans--;
+    scanQueue.shift()?.();
+  }
+}
+async function photoUrl(item){
+  const info=await canonInfo(item);
+  if(info?.preview) return canonUrl(info.preview,info.orientation);
+  const file=await item.handle.getFile();
+  if(item.kind==='image') return URL.createObjectURL(file);
+  return scanRaw(file);
+}
+function ensureUrl(item){
+  return item._loading??=photoUrl(item).catch(()=>'NONE');
+}
+
+function releaseItem(item){
+  item.disposed=true;
+  // A read may still be completing when a folder is replaced.
+  for(const pending of [item._loading,item._thumbLoading]){
+    if(pending) pending.then(url=>{ if(url && url!=='NONE') URL.revokeObjectURL(url); });
+  }
+  if(item._rot) URL.revokeObjectURL(item._rot.url);
+}
+
+/* ---------- video ---------- */
+function detachVideo(player){
+  if(!player.hasAttribute('src')) return;
+  player.pause();
+  const url=player.src;
+  player.removeAttribute('src');
+  player.load();
+  URL.revokeObjectURL(url);
+}
+function stopVideo(failed=false){
+  if(document.fullscreenElement===video) document.exitFullscreen().catch(()=>{});
+  video.onerror=video.onloadeddata=null;
+  detachVideo(video);
+  video.hidden=true;
+  $('videoError').hidden=!failed;
+  stage.classList.toggle('is-video',failed);
+}
+// Native controls can consume the next arrow press. Give navigation focus
+// back to the stage after a playback action outside fullscreen.
+for(const event of ['play','pause','seeked']){
+  video.addEventListener(event,()=>{
+    if(document.activeElement===video && !document.fullscreenElement) stage.focus({preventScroll:true});
+  });
+}
+async function showVideo(item,seq){
+  stage.classList.add('is-video');
+  function failed(){
+    if(seq===showSeq) stopVideo(true);
+  }
+  try{
+    const file=await item.handle.getFile();
+    if(seq!==showSeq) return;
+    video.onerror=failed;
+    video.onloadeddata=()=>{ if(!video.videoWidth) failed(); };
+    video.hidden=false;
+    video.src=URL.createObjectURL(file);
+  }catch(_){ failed(); }
+}
+function togglePlayback(){
+  if(video.hidden) return;
+  if(!video.paused){ video.pause(); return; }
+  video.play().catch(e=>{ if(e.name!=='AbortError' && !video.hidden) toast("Can't play this video"); });
+}
+
+// Keep a single small still per clip. Release the temporary decoder and the
+// file URL even for unsupported formats or a stalled read.
+async function videoThumb(item){
+  const file=await item.handle.getFile();
+  const v=document.createElement('video');
+  v.muted=true; v.playsInline=true;
+  let timeout;
+  try{
+    await new Promise((resolve,reject)=>{
+      // Seek before drawing. Chromium can report loadeddata while the
+      // first frame is still black, especially with hardware decoding.
+      v.onloadedmetadata=()=>{
+        if(!v.videoWidth) return reject();
+        v.currentTime=Math.min(.25,v.duration/2) || 0;
+      };
+      v.onseeked=resolve;
+      v.onerror=reject;
+      timeout=setTimeout(reject,8000);
+      v.src=URL.createObjectURL(file);
+    });
+    if(!v.videoWidth||!v.videoHeight) return null;
+    const cv=document.createElement('canvas');
+    const scale=Math.min(1,320/Math.max(v.videoWidth,v.videoHeight));
+    cv.width=Math.max(1,Math.round(v.videoWidth*scale));
+    cv.height=Math.max(1,Math.round(v.videoHeight*scale));
+    cv.getContext('2d').drawImage(v,0,0,cv.width,cv.height);
+    item.duration=v.duration;
+    const frame=await new Promise(r=>cv.toBlob(r,'image/jpeg',.82));
+    return frame && URL.createObjectURL(frame);
+  }finally{
+    clearTimeout(timeout);
+    detachVideo(v);
+  }
+}
+function durationLabel(d){
+  if(!Number.isFinite(d)) return '';
+  const seconds=Math.round(d);
+  return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
 }
 
 /* ---------- exposure inspector ---------- */
@@ -767,18 +903,10 @@ function drawHistogram(){
   }catch(_){ /* an unreadable preview leaves the empty exposure scale */ }
 }
 
-async function updatePhotoInfo(item,seq,hasPreview){
-  $('photoInfo').hidden=false;
-  for(const id of ['setShutter','setAperture','setIso','setFocal']) $(id).textContent='—';
-  $('settings').removeAttribute('title');
-  clearHistogram();
-  const metaPromise=ensureExposure(item);
-  if(hasPreview){
-    try{ await photo.decode(); }catch(_){ }
-    if(seq===showSeq) drawHistogram();
-  }
-  const m=await metaPromise;
+async function updatePhotoInfo(item,seq){
+  const m=await ensureExposure(item);
   if(seq!==showSeq) return;
+  drawHistogram();
   if(m){
     $('setShutter').textContent=formatShutter(m.shutter);
     $('setAperture').textContent=m.aperture>0?`ƒ/${formatDecimal(m.aperture)}`:'—';
@@ -789,34 +917,94 @@ async function updatePhotoInfo(item,seq,hasPreview){
 }
 
 /* ---------- single (loupe) view ---------- */
+let infoTimer;
+const warmImages=new Map();
+
+// Decode the next photo in the direction of travel first. Limit the working
+// set to the two neighbours and stop speculative work as soon as we move on.
+async function warmNeighbours(seq,step){
+  const near=new Set([items[(cur+step+items.length)%items.length],items[(cur-step+items.length)%items.length]]);
+  near.delete(items[cur]);
+  for(const item of warmImages.keys()) if(!near.has(item)) warmImages.delete(item);
+  for(const item of near){
+    if(item.kind==='video') continue;
+    const base=await ensureUrl(item);
+    if(seq!==showSeq) return;
+    const url=await displayUrl(item,base);
+    if(seq!==showSeq) return;
+    if(!url||url==='NONE'||warmImages.get(item)?.src===url) continue;
+    const im=new Image();
+    im.fetchPriority='low';
+    im.src=url;
+    warmImages.set(item,im);
+    try{ await im.decode(); }catch(_){}
+    if(seq!==showSeq) return;
+  }
+}
+function resetView(){
+  items=[]; cur=0;
+  if(viewGrid) toggleGrid();
+  buildFilmstrip(); grid.replaceChildren();
+  film.classList.add('hidden');
+  ++showSeq;
+  clearTimeout(infoTimer);
+  warmImages.clear();
+  stopVideo();
+  exitZoom();
+  photo.hidden=true; photo.removeAttribute('src');
+  $('meta').hidden=$('photoInfo').hidden=$('orient').hidden=$('badge').hidden=true;
+  $('flagbar').className='flagbar';
+}
 async function show(i){
   if(!items.length) return;
-  const seq=++showSeq;
-  const wasZoomed=zoom.on;          // only carry zoom if the previous photo was actually zoomed
-  cur = (i+items.length)%items.length;
-  exitZoom();                       // remembers the outgoing image's zoom level into `stick`
-  const item = items[cur];
-  const url = await ensureUrl(item);
-  if(seq!==showSeq) return;         // a newer show() superseded this one
-  const dUrl = await displayUrl(item, url);   // apply manual orientation override
-  if(seq!==showSeq) return;
-  if(dUrl && dUrl!=='NONE'){ photo.src=dUrl; photo.hidden=false; }
-  else { photo.removeAttribute('src'); photo.hidden=true; }
-  $('orient').hidden = !(url && url!=='NONE');
-  $('metaName').textContent=item.path;
-  $('metaPos').textContent=`· ${cur+1}/${items.length}`+(url==='NONE'?' · no preview':'');
-  $('meta').hidden=false;
-  updatePhotoInfo(item,seq,!!(dUrl&&dUrl!=='NONE'));
-  updateFlagUI();
+  const previous=items[cur], step=i<cur?-1:1;
+  cur=(i+items.length)%items.length;
+  const item=items[cur];
   highlightFilmstrip();
-  // preload neighbours
-  ensureUrl(items[(cur+1)%items.length]);
-  ensureUrl(items[(cur-1+items.length)%items.length]);
-  // carry zoom to the new photo only if we were zoomed in on the last one
-  if(wasZoomed && stick.scale>1.001 && url && url!=='NONE'){
-    try{ await photo.decode(); }catch(_){}
-    if(seq===showSeq) applyStick();
+  if(viewGrid){
+    refreshCellState(previous);
+    refreshCellState(item);
+    item.gcell?.scrollIntoView({block:'nearest'});
+    return;
   }
+
+  const seq=++showSeq;
+  clearTimeout(infoTimer);
+  const wasZoomed=zoom.on;
+  exitZoom();
+  stopVideo();
+  $('orient').hidden=$('photoInfo').hidden=true;
+  $('metaName').textContent=item.path;
+  $('metaPos').textContent=`· ${cur+1}/${items.length}`;
+  $('meta').hidden=false;
+  updateFlagUI();
+  if(item.kind==='video'){
+    photo.hidden=true; photo.removeAttribute('src');
+    return showVideo(item,seq);
+  }
+  const url=await ensureUrl(item);
+  if(seq!==showSeq) return;
+  const dUrl=await displayUrl(item,url);
+  if(seq!==showSeq) return;
+  if(dUrl && dUrl!=='NONE'){
+    photo.src=dUrl; photo.hidden=false;
+    try{ await photo.decode(); }catch(_){}
+    if(seq!==showSeq) return;
+  }
+  if(dUrl && dUrl!=='NONE' && photo.naturalWidth){
+    $('orient').hidden=false;
+    if(wasZoomed && stick.scale>1.001) applyStick();
+  }else{
+    photo.removeAttribute('src'); photo.hidden=true;
+    $('metaPos').textContent+=' · no preview';
+  }
+  $('photoInfo').hidden=false;
+  for(const id of ['setShutter','setAperture','setIso','setFocal']) $(id).textContent='—';
+  $('settings').removeAttribute('title');
+  clearHistogram();
+  // Skip canvas readback and extra EXIF scans for photos we pass over.
+  infoTimer=setTimeout(()=>updatePhotoInfo(item,seq),100);
+  warmNeighbours(seq,step);
 }
 
 function updateFlagUI(){
@@ -831,7 +1019,7 @@ function updateFlagUI(){
 /* ---------- flagging ---------- */
 function setFlag(f){
   if(!items.length) return;
-  const item = viewGrid ? items[cur] : items[cur];
+  const item = items[cur];
   item.flag = item.flag===f ? 0 : f;
   updateFlagUI();
   refreshThumbState(item);
@@ -850,27 +1038,74 @@ function updateCounts(){
   $('btnDel').textContent=`Delete rejected${n?` (${n})`:''}`;
 }
 
-/* ---------- filmstrip ---------- */
-const io = new IntersectionObserver(es=>{
-  for(const e of es){ if(e.isIntersecting){ loadThumb(e.target.__item, e.target); io.unobserve(e.target);} }
-},{root:null,rootMargin:'200px'});
+/* ---------- filmstrip and grid ---------- */
+// Bound background work only. A loupe request must never sit behind a whole
+// contact sheet, and scrolling past a queued thumbnail cancels its read.
+const thumbQueue=new Set();
+let activeThumbs=0;
+function pumpThumbs(){
+  while(activeThumbs<3 && thumbQueue.size){
+    const el=thumbQueue.values().next().value;
+    thumbQueue.delete(el);
+    if(!el.isConnected) continue;
+    thumbObserver.unobserve(el);
+    activeThumbs++;
+    loadThumb(el.__item,el).finally(()=>{ activeThumbs--; pumpThumbs(); });
+  }
+}
+const thumbObserver=new IntersectionObserver(entries=>{
+  for(const e of entries){
+    if(e.isIntersecting) thumbQueue.add(e.target);
+    else thumbQueue.delete(e.target);
+  }
+  pumpThumbs();
+},{rootMargin:'250px'});
 
+async function thumbnailUrl(item){
+  if(item.kind==='video') return videoThumb(item);
+  const info=await canonInfo(item);
+  if(info?.thumb) return canonUrl(info.thumb,info.orientation);
+  return null;  // use the normal preview for other files
+}
+async function loadThumb(item,el){
+  const thumb=await (item._thumbLoading??=thumbnailUrl(item).catch(()=>null));
+  if(item.disposed||!el.isConnected) return;
+  const clip=item.kind==='video';
+  if(clip) el.dataset.duration=durationLabel(item.duration);
+  const url=thumb || (!clip && await ensureUrl(item));
+  if(!url || url==='NONE' || !el.isConnected) return;
+  const im=new Image();
+  im.draggable=false;
+  im.decoding='async';
+  im.src=url;
+  if(!clip){
+    const q=effectiveRot(item);
+    if(q) im.style.transform=`rotate(${q*90}deg)`;
+    if(q%2) im.className='quarter-turn';
+  }
+  el.querySelector('.ph')?.replaceWith(im);
+}
+
+let highlightedThumb;
 function buildFilmstrip(){
+  thumbObserver.disconnect();
+  thumbQueue.clear();
+  highlightedThumb=null;
   film.innerHTML='';
   items.forEach((item,idx)=>{
     const t=document.createElement('div');
     t.className='thumb'; t.__item=item; item.el=t;
     const ph=document.createElement('div'); ph.className='ph'; ph.textContent=item.kind.toUpperCase();
     t.appendChild(ph);
-    t.onclick=()=>{ if(viewGrid) toggleGrid(); show(idx); };
+    t.title=item.path;
+    t.onclick=()=>{
+      if(viewGrid){ cur=idx; toggleGrid(); }
+      else show(idx);
+    };
     film.appendChild(t);
-    io.observe(t);
+    thumbObserver.observe(t);
   });
   refreshAllThumbStates();
-}
-async function loadThumb(item,el){
-  const url=await displayUrl(item, await ensureUrl(item));   // honours the orientation override
-  if(url && url!=='NONE'){ const im=new Image(); im.draggable=false; im.src=url; el.innerHTML=''; el.appendChild(im); }
 }
 function refreshThumbState(item){
   if(!item.el) return;
@@ -879,22 +1114,24 @@ function refreshThumbState(item){
 }
 function refreshAllThumbStates(){ items.forEach(refreshThumbState); }
 function highlightFilmstrip(){
-  items.forEach(it=>it.el&&it.el.classList.remove('cur'));
-  const el=items[cur]?.el;
-  if(el){ el.classList.add('cur'); el.scrollIntoView({inline:'center',block:'nearest',behavior:'smooth'}); }
+  highlightedThumb?.classList.remove('cur');
+  highlightedThumb=items[cur]?.el;
+  if(highlightedThumb){
+    highlightedThumb.classList.add('cur');
+    highlightedThumb.scrollIntoView({inline:'center',block:'nearest'});
+  }
 }
 
 /* ---------- grid / contact sheet ---------- */
-const gio = new IntersectionObserver(es=>{
-  for(const e of es){ if(e.isIntersecting){ loadCell(e.target.__item,e.target); gio.unobserve(e.target);} }
-},{root:grid,rootMargin:'300px'});
-
 function toggleGrid(){
   viewGrid=!viewGrid;
   grid.hidden=!viewGrid;
   stage.style.display=viewGrid?'none':'flex';
   $('btnGrid').textContent=viewGrid?'Single':'Grid';
-  if(viewGrid) buildGrid(); else show(cur);
+  if(viewGrid){
+    ++showSeq; clearTimeout(infoTimer); stopVideo();
+    buildGrid();
+  }else show(cur);
 }
 function buildGrid(){
   grid.innerHTML='';
@@ -904,16 +1141,12 @@ function buildGrid(){
     c.appendChild(ph);
     const fn=document.createElement('div'); fn.className='fn'; fn.textContent=item.path; c.appendChild(fn);
     c.onclick=()=>{ cur=idx; toggleGrid(); };
-    c.oncontextmenu=(e)=>{ e.preventDefault(); cur=idx; setFlag(item.flag<0?0:-1); };
+    c.oncontextmenu=(e)=>{ e.preventDefault(); show(idx); setFlag(-1); };
     grid.appendChild(c);
-    gio.observe(c);
+    thumbObserver.observe(c);
     refreshCellState(item);
   });
-}
-async function loadCell(item,c){
-  const url=await displayUrl(item, await ensureUrl(item));    // honours the orientation override
-  if(url&&url!=='NONE'){ const im=new Image(); im.draggable=false; im.src=url; c.insertBefore(im,c.firstChild); }
-  refreshCellState(item);
+  items[cur]?.gcell.scrollIntoView({block:'nearest'});
 }
 function refreshCellState(item){
   const c=item.gcell; if(!c) return;
@@ -1069,7 +1302,8 @@ stage.addEventListener('dragstart',e=>e.preventDefault());   // belt-and-suspend
    Firefox — Safari uses the gesture events below), so it is checked first. */
 let wheelAcc=0;
 stage.addEventListener('wheel',e=>{
-  if(viewGrid||photo.hidden) return;
+  if(viewGrid||!items.length) return;
+  if(photo.hidden && (e.ctrlKey||Math.abs(e.deltaX)>Math.abs(e.deltaY))) return;
   e.preventDefault();                                   // also stops the browser's own page zoom
   if(e.ctrlKey){                                        // trackpad pinch (or ctrl+wheel) → zoom the photo
     const dy=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?stage.clientHeight:1);
@@ -1127,45 +1361,45 @@ async function moveRejected(){
   if(!confirm(`Move ${rej.length} rejected file(s) into a "_rejected" subfolder?\nThis is reversible — files are not deleted.`)) return;
   if(!await ensureRW()){ toast('Write permission denied'); return; }
   const sub=await dirHandle.getDirectoryHandle('_rejected',{create:true});
-  let done=0;
+  const done=[];
   for(const item of rej){
     try{
+      if(item===items[cur] && item.kind==='video') stopVideo();
       const file=await item.handle.getFile();
       const dest=await sub.getFileHandle(item.name,{create:true});
       const w=await dest.createWritable(); await w.write(file); await w.close();
       await item.parent.removeEntry(item.name);
-      if(item.url&&item.url!=='NONE') URL.revokeObjectURL(item.url);
-      if(item._rot) URL.revokeObjectURL(item._rot.url);
-      done++;
+      done.push(item);
     }catch(e){ console.error(e); }
   }
-  removeItems(rej);
-  toast(`Moved ${done} file(s) to _rejected/`);
+  removeItems(done);
+  toast(`Moved ${done.length} file(s) to _rejected/`);
 }
 async function deleteRejected(){
   const rej=items.filter(x=>x.flag<0);
   if(!rej.length) return;
   if(!confirm(`Permanently delete ${rej.length} rejected file(s)?\nThis does NOT go to the Trash and cannot be undone.`)) return;
   if(!await ensureRW()){ toast('Write permission denied'); return; }
-  let done=0;
+  const done=[];
   for(const item of rej){
-    try{ await item.parent.removeEntry(item.name);
-      if(item.url&&item.url!=='NONE') URL.revokeObjectURL(item.url);
-      if(item._rot) URL.revokeObjectURL(item._rot.url); done++;
+    try{
+      if(item===items[cur] && item.kind==='video') stopVideo();
+      await item.parent.removeEntry(item.name);
+      done.push(item);
     }catch(e){ console.error(e); }
   }
-  removeItems(rej);
-  toast(`Deleted ${done} file(s)`);
+  removeItems(done);
+  toast(`Deleted ${done.length} file(s)`);
 }
 function removeItems(toRemove){
+  toRemove.forEach(releaseItem);
   const set=new Set(toRemove);
-  const keep=cur;
+  const keep=items.slice(0,cur).filter(item=>!set.has(item)).length;
   allItems=allItems.filter(x=>!set.has(x));
   buildFolderList();
   if(!allItems.length){
-    items=[]; cur=0;
-    photo.hidden=true; $('meta').hidden=true; $('photoInfo').hidden=true; $('badge').hidden=true; $('flagbar').className='flagbar';
-    film.classList.add('hidden'); $('empty').hidden=false; $('sidebar').classList.add('hidden'); $('orient').hidden=true;
+    resetView();
+    $('empty').hidden=false;
     for(const b of ['btnGrid','btnMove','btnDel']) $(b).disabled=true;
     updateCounts(); return;
   }
@@ -1181,7 +1415,10 @@ function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('sho
 
 /* ---------- keyboard ---------- */
 window.addEventListener('keydown',e=>{
-  if($('help').classList.contains('open')&&e.key==='Escape'){ $('help').classList.remove('open'); return; }
+  if($('help').classList.contains('open')){
+    if(e.key==='Escape') $('help').classList.remove('open');
+    return;
+  }
   if(!items.length) return;
   switch(e.key.toLowerCase()){
     case 'arrowright': show(cur+1); break;
@@ -1190,7 +1427,12 @@ window.addEventListener('keydown',e=>{
     case 'x': setFlag(-1); break;
     case 'u': case '0': setFlag(0); break;
     case 'z': if(!viewGrid) toggleZoom(); break;
-    case ' ': if(!viewGrid){ e.preventDefault(); toggleZoom(); } break;
+    case ' ':
+      if(!viewGrid && !e.repeat){
+        if(items[cur].kind==='video') togglePlayback();
+        else toggleZoom();
+      }
+      break;
     case 'g': toggleGrid(); break;
     case 'r': if(!viewGrid) rotate(e.shiftKey?-1:1); break;
     case 'escape':                              // Esc fully stops zoom (and the sticky carry-over)
@@ -1200,7 +1442,7 @@ window.addEventListener('keydown',e=>{
     default: return;
   }
   if(['arrowleft','arrowright','p','x','u','0','g','r',' '].includes(e.key.toLowerCase())) e.preventDefault();
-});
+},true);
 
 /* ---------- wire up ---------- */
 $('btnOpen').onclick=openFolder;
@@ -1214,7 +1456,7 @@ $('help').onclick=e=>{ if(e.target===$('help')) $('help').classList.remove('open
 
 /* ---------- manual orientation tool ---------- */
 function rotate(dir){
-  if(!items.length||viewGrid) return;
+  if(!items.length||viewGrid||items[cur].kind==='video') return;
   const item=items[cur];
   if(rotLock) rotLockVal=(rotLockVal+dir+4)%4;
   else item.rot=(((item.rot||0)+dir)%4+4)%4;

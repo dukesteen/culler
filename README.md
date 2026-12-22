@@ -1,11 +1,16 @@
-# Cull — RAW photo sorter
+# Cull — RAW photo and video sorter
 
-A single-file, offline photo culling tool for the browser. Open a folder of
-photos and quickly flag picks/rejects, then move or delete the rejects — all
+A single-file, offline culling tool for the browser. Open a folder of
+photos and videos, flag picks or rejects, then move or delete the rejects — all
 without uploading anything. Files never leave your disk.
 
-- Pulls the full-size JPEG preview embedded in RAW files (CR2, CR3, NEF, ARW,
+- Pulls the JPEG preview embedded in RAW files (CR2, CR3, NEF, ARW,
   RAF, DNG, ORF, RW2, …), plus regular JPEG/PNG/WebP/TIFF at full resolution.
+- Uses the camera's small thumbnails for Canon CR2 and CR3 (RAW and C-RAW)
+  and prepares nearby photo previews for faster arrow-key navigation.
+- Shows video frames and durations in the filmstrip and grid. Open a clip
+  and press **Space** or use the player controls. Playback stops when you
+  leave the clip.
 - EXIF-aware orientation, a folder sidebar (one folder at a time), contact-sheet
   grid, and a Lightroom-style 1:1 zoom with a navigator minimap and sticky zoom.
 - Runs entirely client-side. No build step, no dependencies.
@@ -15,6 +20,10 @@ without uploading anything. Files never leave your disk.
 Cull uses the [File System Access API](https://developer.mozilla.org/docs/Web/API/File_System_API),
 so it needs a Chromium-based browser: **Chrome, Edge, Arc, or Brave**. Safari and
 Firefox don't support folder read/write access and won't work.
+
+Playback of MP4, MOV, WebM and other video files depends on the codecs
+available in your browser and operating system. If a clip can't play, you
+can still flag it or skip to the next file.
 
 ## Run locally
 
@@ -45,8 +54,10 @@ The root `index.html` redirects to `cull.html`, so the app loads at the root URL
 | `P` | Flag as pick |
 | `X` | Flag as reject |
 | `U` / `0` | Remove flag |
-| `←` / `→` | Previous / next photo |
-| `Z` / `Space` | Toggle 1:1 zoom |
+| `←` / `→` | Previous / next file |
+| `Space` | Play / pause a video or toggle 1:1 zoom on a photo |
+| `Z` | Toggle 1:1 photo zoom |
+| `R` / `Shift+R` | Rotate photo right / left |
 | `G` | Toggle grid / single view |
 | `Esc` | Stop zoom (clears the locked level) or exit grid |
 

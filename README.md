@@ -8,9 +8,9 @@ without uploading anything. Files never leave your disk.
   RAF, DNG, ORF, RW2, …), plus regular JPEG/PNG/WebP/TIFF at full resolution.
 - Uses the camera's small thumbnails for Canon CR2 and CR3 (RAW and C-RAW)
   and prepares nearby photo previews for faster arrow-key navigation.
-- Shows video frames and durations in the filmstrip and grid. Open a clip
-  and press **Space** or use the player controls. Playback stops when you
-  leave the clip.
+- Shows video frames and durations in the filmstrip and grid. In single view,
+  the arrow keys start each video automatically with sound off. Use the
+  player controls to unmute the current clip. Playback stops when you leave it.
 - Auto-rotates MP4 and MOV previews using movie or track rotation and
   embedded Canon orientation data. If a clip has no orientation information,
   use **R** or **Shift+R**. Each adjustment lasts for the current folder
@@ -58,7 +58,7 @@ The root `index.html` redirects to `cull.html`, so the app loads at the root URL
 | `P` | Flag as pick |
 | `X` | Flag as reject |
 | `U` / `0` | Remove flag |
-| `←` / `→` | Previous / next file |
+| `←` / `→` | Previous / next file, with muted video autoplay in single view |
 | `Space` | Play / pause a video or toggle 1:1 zoom on a photo |
 | `Z` | Toggle 1:1 photo zoom |
 | `R` / `Shift+R` | Rotate photo or video right / left |

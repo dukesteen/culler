@@ -210,7 +210,7 @@
     </div>
     <div class="flagbar" id="flagbar"></div>
     <img id="photo" alt="" hidden draggable="false" decoding="async">
-    <video id="video" hidden controls playsinline preload="auto"></video>
+    <video id="video" hidden muted controls playsinline preload="auto"></video>
     <div class="empty" id="videoError" hidden role="status">
       <h1>Can't play this video</h1>
       <p>The file may be unreadable or use a codec this browser doesn't support. You can still flag it or move to the next file.</p>
@@ -252,7 +252,7 @@
       <kbd>P</kbd><dd>Flag as pick</dd>
       <kbd>X</kbd><dd>Flag as reject</dd>
       <kbd>U / 0</kbd><dd>Remove flag</dd>
-      <kbd>← / →</kbd><dd>Previous / next file</dd>
+      <kbd>← / →</kbd><dd>Previous / next file · videos autoplay muted in single view</dd>
       <kbd>Space</kbd><dd>Play or pause a video · toggle zoom on a photo</dd>
       <kbd>Z</kbd><dd>Toggle 1:1 zoom · click a spot to zoom there, drag to pan, sideways-scroll to scale, navigator box to jump</dd>
       <kbd>scroll</kbd><dd>Vertical scrolls the gallery (pans the photo when zoomed) · horizontal zooms the photo</dd>
@@ -918,12 +918,12 @@ function stopVideo(failed=false){
 }
 // Native controls can consume the next arrow press. Give navigation focus
 // back to the stage after a playback action outside fullscreen.
-for(const event of ['play','pause','seeked']){
+for(const event of ['play','pause','seeked','volumechange']){
   video.addEventListener(event,()=>{
     if(document.activeElement===video && !document.fullscreenElement) stage.focus({preventScroll:true});
   });
 }
-async function showVideo(item,seq,resume){
+async function showVideo(item,seq,{autoplay=false,time=0,muted=true}={}){
   stage.classList.add('is-video');
   function failed(){
     if(seq===showSeq) stopVideo(true);
@@ -936,20 +936,26 @@ async function showVideo(item,seq,resume){
       if(seq!==showSeq || !video.videoWidth) return;
       turnElement(video,remainingTurns(video,source));
       $('orient').hidden=false;
-      if(resume){
-        video.currentTime=resume.time;
-        if(resume.playing) togglePlayback();
-      }
+      if(time) video.currentTime=time;
     };
     video.onloadeddata=()=>{ if(!video.videoWidth) failed(); };
     video.hidden=false;
+    video.muted=muted;
     video.src=URL.createObjectURL(source.blob);
+    if(autoplay) playVideo();
   }catch(_){ failed(); }
+}
+function playVideo(){
+  const seq=showSeq;
+  video.play().catch(e=>{
+    if(seq!==showSeq || video.hidden || e.name==='AbortError') return;
+    toast(e.name==='NotAllowedError'?'Press Space to play':"Can't play this video");
+  });
 }
 function togglePlayback(){
   if(video.hidden) return;
-  if(!video.paused){ video.pause(); return; }
-  video.play().catch(e=>{ if(e.name!=='AbortError' && !video.hidden) toast("Can't play this video"); });
+  if(video.paused) playVideo();
+  else video.pause();
 }
 
 // Keep a single small still per clip. Release the temporary decoder and the
@@ -1100,7 +1106,7 @@ function resetView(){
   $('meta').hidden=$('photoInfo').hidden=$('orient').hidden=$('badge').hidden=true;
   $('flagbar').className='flagbar';
 }
-async function show(i){
+async function show(i,{autoplay=false}={}){
   if(!items.length) return;
   const previous=items[cur], step=i<cur?-1:1;
   cur=(i+items.length)%items.length;
@@ -1125,7 +1131,7 @@ async function show(i){
   updateFlagUI();
   if(item.kind==='video'){
     photo.hidden=true; photo.removeAttribute('src');
-    return showVideo(item,seq);
+    return showVideo(item,seq,{autoplay});
   }
   const url=await ensureUrl(item);
   if(seq!==showSeq) return;
@@ -1562,8 +1568,8 @@ window.addEventListener('keydown',e=>{
   }
   if(!items.length) return;
   switch(e.key.toLowerCase()){
-    case 'arrowright': show(cur+1); break;
-    case 'arrowleft':  show(cur-1); break;
+    case 'arrowright': show(cur+1,{autoplay:true}); break;
+    case 'arrowleft':  show(cur-1,{autoplay:true}); break;
     case 'p': setFlag(1); break;
     case 'x': setFlag(-1); break;
     case 'u': case '0': setFlag(0); break;
@@ -1606,7 +1612,7 @@ function rotate(dir){
       const img=el?.querySelector('img');
       if(img) turnElement(img,item.rot);
     }
-    const resume={time:video.currentTime,playing:!video.paused};
+    const resume={time:video.currentTime,autoplay:!video.paused,muted:video.muted};
     stopVideo();
     showVideo(item,++showSeq,resume);
     return;

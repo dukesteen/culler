@@ -11,6 +11,10 @@ without uploading anything. Files never leave your disk.
 - Shows video frames and durations in the filmstrip and grid. Open a clip
   and press **Space** or use the player controls. Playback stops when you
   leave the clip.
+- Auto-rotates MP4 and MOV previews using movie or track rotation and
+  embedded Canon orientation data. If a clip has no orientation information,
+  use **R** or **Shift+R**. Each adjustment lasts for the current folder
+  session and leaves the original video unchanged.
 - EXIF-aware orientation, a folder sidebar (one folder at a time), contact-sheet
   grid, and a Lightroom-style 1:1 zoom with a navigator minimap and sticky zoom.
 - Runs entirely client-side. No build step, no dependencies.
@@ -57,7 +61,7 @@ The root `index.html` redirects to `cull.html`, so the app loads at the root URL
 | `←` / `→` | Previous / next file |
 | `Space` | Play / pause a video or toggle 1:1 zoom on a photo |
 | `Z` | Toggle 1:1 photo zoom |
-| `R` / `Shift+R` | Rotate photo right / left |
+| `R` / `Shift+R` | Rotate photo or video right / left |
 | `G` | Toggle grid / single view |
 | `Esc` | Stop zoom (clears the locked level) or exit grid |
 

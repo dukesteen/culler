@@ -69,9 +69,12 @@
     transform-origin:center center;will-change:transform;
     -webkit-user-drag:none;user-select:none;-webkit-user-select:none}
   .stage video{width:100%;height:100%;object-fit:contain}
-  .stage.is-video .meta{top:14px;bottom:auto;max-width:calc(100% - 122px);
+  .stage.is-video{container-type:size}
+  .stage video.quarter-turn{flex:none;width:100cqh;height:100cqw}
+  .stage.is-video .meta{top:14px;bottom:auto;max-width:calc(100% - 196px);
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .stage.is-video .badge{left:auto;right:14px}
+  .stage.is-video .badge{left:auto;right:90px}
+  .stage.is-video .orient .lock,.stage.is-video .orient .sep{display:none}
   /* exposure inspector + navigator */
   .photo-info{position:absolute;top:14px;left:14px;z-index:6;width:240px;display:flex;
     flex-direction:column;gap:9px;pointer-events:none}
@@ -214,8 +217,8 @@
     </div>
     <div class="badge" id="badge" hidden></div>
     <div class="orient" id="orient" hidden>
-      <button id="rotL" title="Rotate left (R)">↺</button>
-      <button id="rotR" title="Rotate right">↻</button>
+      <button id="rotL" title="Rotate left (Shift+R)">↺</button>
+      <button id="rotR" title="Rotate right (R)">↻</button>
       <span class="sep"></span>
       <button id="rotLock" class="lock" title="Lock this orientation for every photo">🔓</button>
     </div>
@@ -256,7 +259,7 @@
       <kbd>pinch</kbd><dd>Trackpad pinch zooms the photo around the pointer · pinch fully out to return to fit</dd>
       <kbd>lock</kbd><dd>Zoom level + spot carry to the next photo (Esc to release)</dd>
       <kbd>G</kbd><dd>Toggle grid / single view</dd>
-      <kbd>R / ⇧R</kbd><dd>Rotate photo right / left (lock 🔒 applies to all photos)</dd>
+      <kbd>R / ⇧R</kbd><dd>Rotate photo or video right / left (lock 🔒 applies to photos only)</dd>
       <kbd>Esc</kbd><dd>Stop zoom (clears the locked level) or exit grid</dd>
     </dl>
     <button class="btn close" id="btnCloseHelp">Close</button>
@@ -662,26 +665,35 @@ function extractCR2(file,h){
   };
 }
 
-/* CR3 (RAW and C-RAW): THMB, CMT1 and CMT2 are in moov. The PRVW JPEG
-   lives in a separate uuid box. Walk past large boxes by size, not by reading
-   their payloads. Usually all the offsets fit in the initial header read. */
-async function extractCR3(file,h){
-  const info={orientation:1};
-  async function bytes(pos,len){
-    if(pos+len<=h.length) return h.subarray(pos,pos+len);
-    return new Uint8Array(await file.slice(pos,pos+len).arrayBuffer());
-  }
-  let pos=0;
-  for(let n=0;n<64 && pos+8<=file.size;n++){
-    const box=await bytes(pos,Math.min(64,file.size-pos));
+// CR3, MP4 and MOV share the same box layout. Skip large payloads (including
+// mdat) by size, even if the movie metadata is at the end of the file.
+async function mediaBytes(file,h,pos,len){
+  if(pos+len<=h.length) return h.subarray(pos,pos+len);
+  return new Uint8Array(await file.slice(pos,pos+len).arrayBuffer());
+}
+async function* mediaBoxes(file,h,pos=0,end=file.size){
+  for(let n=0;n<64 && pos+8<=end;n++){
+    const box=await mediaBytes(file,h,pos,Math.min(128,end-pos));
     const dv=new DataView(box.buffer,box.byteOffset,box.length);
     let size=dv.getUint32(0), header=8;
     const type=String.fromCharCode(...box.subarray(4,8));
-    if(size===1){ size=Number(dv.getBigUint64(8)); header=16; }
-    else if(size===0) size=file.size-pos;
-    if(size<header||pos+size>file.size) break;
+    if(size===1){
+      if(box.length<16) break;
+      size=Number(dv.getBigUint64(8)); header=16;
+    }else if(size===0) size=end-pos;
+    if(size<header||size>end-pos) break;
+    yield {type,pos,size,header,box,dv,start:pos+header,end:pos+size};
+    pos+=size;
+  }
+}
+
+/* CR3 (RAW and C-RAW): THMB, CMT1 and CMT2 are in moov. The PRVW JPEG
+   lives in a separate uuid box. Usually all offsets fit in the first read. */
+async function extractCR3(file,h){
+  const info={orientation:1};
+  for await(const {type,pos,size,header,box,dv} of mediaBoxes(file,h)){
     if(type==='moov'){
-      const m=await bytes(pos+header,Math.min(size-header,1<<20));
+      const m=await mediaBytes(file,h,pos+header,Math.min(size-header,1<<20));
       const c1=indexOf4(m,'CMT1'), c2=indexOf4(m,'CMT2'), t=indexOf4(m,'THMB');
       if(c1>=0) info.orientation=tiffOrientation(m,c1+4)||1;
       if(c2>=0) info.exposure=tiffExposure(m,c2+4);
@@ -697,7 +709,6 @@ async function extractCR3(file,h){
       }
     }
     if(info.preview && info.thumb) break;
-    pos+=size;
   }
   return info;
 }
@@ -768,6 +779,125 @@ function releaseItem(item){
 }
 
 /* ---------- video ---------- */
+// QuickTime stores clockwise quarter turns in the 16.16 display matrix.
+// Leave mirrors and arbitrary transforms to the browser.
+function movieMatrix({type,start,end,header,dv}){
+  const track=type==='tkhd';
+  const version=dv.getUint8(header);
+  const offset=(track?40:36)+(version===1?12:0);
+  if(version>1 || start+offset+(track?44:36)>end) return null;
+  const p=header+offset;
+  const a=dv.getInt32(p), b=dv.getInt32(p+4);
+  if(a!==dv.getInt32(p+16) || b!==-dv.getInt32(p+12) || Math.abs(a)+Math.abs(b)!==65536 || (a && b)) return null;
+  const turns=b>0?1:a<0?2:b<0?3:0;
+  const matrix={pos:start+offset,turns};
+  if(track){
+    matrix.width=dv.getUint32(p+36)>>>16;
+    matrix.height=dv.getUint32(p+40)>>>16;
+    if(!matrix.width || !matrix.height) return null;  // sound or metadata track
+  }
+  return matrix;
+}
+
+// Canon embeds a JPEG with EXIF inside CNTH/CNDA. If its normal orientation
+// tag is absent or neutral, check MakerNote > ShotInfo > AutoRotate (word 27).
+function canonMovieTurns(data){
+  const jpeg=indexOf4(data,'CNDA'), tiff=indexOf4(data,'CMT1');
+  const turns={6:1,3:2,8:3};
+  const tiffTurns=tiff>=0 && turns[tiffOrientation(data,tiff+4)];
+  if(tiffTurns) return tiffTurns;
+  if(jpeg<0 || data[jpeg+4]!==0xff || data[jpeg+5]!==0xd8) return 0;
+  const base=jpegExifTiff(data,jpeg+4);
+  if(base<0 || base+8>data.length) return 0;
+  const orientation=tiffOrientation(data,base);
+  if(turns[orientation]) return turns[orientation];
+  const dv=new DataView(data.buffer,data.byteOffset+base,data.length-base);
+  const le=data[base]===0x49;
+  const u16=p=>dv.getUint16(p,le), u32=p=>dv.getUint32(p,le);
+  function entry(ifd,tag){
+    if(!ifd || ifd+2>dv.byteLength) return 0;
+    const end=Math.min(dv.byteLength,ifd+2+12*u16(ifd));
+    for(let i=ifd+2;i+12<=end;i+=12) if(u16(i)===tag) return i;
+    return 0;
+  }
+  const exif=entry(u32(4),0x8769);
+  const maker=exif && entry(u32(exif+8),0x927c);
+  const shot=maker && entry(u32(maker+8),4);
+  if(!shot || u16(shot+2)!==3 || u32(shot+4)<28) return 0;
+  const p=u32(shot+8)+27*2;
+  return p+2<=dv.byteLength && u16(p)<=3 ? u16(p) : 0;
+}
+
+async function movieOrientation(file){
+  const h=new Uint8Array(await file.slice(0,65536).arrayBuffer());
+  let track, movie, canon=0;
+  async function inspect(box){
+    if(box.type==='mvhd') movie=movieMatrix(box);
+    if(box.type==='trak' && !track){
+      for await(const child of mediaBoxes(file,h,box.start,box.end)){
+        if(child.type==='tkhd'){ track=movieMatrix(child); break; }
+      }
+    }
+    if(['udta','uuid','CNTH'].includes(box.type) && !canon && !track?.turns && !movie?.turns){
+      canon=canonMovieTurns(await mediaBytes(file,h,box.start,Math.min(box.end-box.start,256<<10)));
+    }
+  }
+  for await(const box of mediaBoxes(file,h)){
+    if(box.type==='moov'){
+      for await(const child of mediaBoxes(file,h,box.start,box.end)) await inspect(child);
+    }else if(box.type==='uuid') await inspect(box);
+    if(track && (track.turns || movie?.turns || canon)) break;
+  }
+  if(!track || movie===null) return null;
+  // Prefer explicit movie/track transforms. Never turn already-tall pixels
+  // based solely on a thumbnail that might have been recorded sideways.
+  const useCanon=!track.turns && !movie?.turns && track.width>track.height;
+  const turns=useCanon?canon:(track.turns+(movie?.turns||0))%4;
+  return {track,movie,turns};
+}
+
+function rotationMatrix(q){
+  const a=[1,0,-1,0][q]*65536, b=[0,1,0,-1][q]*65536;
+  const data=new DataView(new ArrayBuffer(36));
+  [a,b,0,-b,a,0,0,0,1<<30].forEach((v,i)=>data.setInt32(i*4,v));
+  return data;
+}
+
+async function videoSource(item,manual=0){
+  const file=await item.handle.getFile();
+  const info=['mp4','mov','m4v','3gp'].includes(item.ext)
+    ? await (item._movie??=movieOrientation(file).catch(()=>null)) : null;
+  if(!info) return {blob:file,turns:manual};
+  const {track,movie}=info, turns=(info.turns+manual)%4;
+  // Use native rotation for playback, scrubbing, fullscreen and frame capture.
+  // Only replace the matrix bytes in a temporary Blob, never in the file.
+  let blob=file;
+  if(movie?.turns || turns!==track.turns){
+    const patches=[{pos:track.pos,turns}];
+    if(movie?.turns) patches.push({pos:movie.pos,turns:0});
+    const parts=[];
+    let start=0;
+    for(const patch of patches.sort((a,b)=>a.pos-b.pos)){
+      parts.push(file.slice(start,patch.pos),rotationMatrix(patch.turns));
+      start=patch.pos+36;
+    }
+    parts.push(file.slice(start));
+    blob=new Blob(parts,{type:file.type});
+  }
+  return {blob,track,turns};
+}
+
+// Only turn the rendered pixels if the decoder didn't already swap the axes.
+function remainingTurns(player,{track,turns}){
+  if(!track) return turns;
+  if(!(turns%2) || track.width===track.height) return 0;
+  return (player.videoWidth>player.videoHeight)===(track.width>track.height)?turns:0;
+}
+function turnElement(el,q){
+  el.style.transform=q?`rotate(${q*90}deg)`:'';
+  el.classList.toggle('quarter-turn',!!(q%2));
+}
+
 function detachVideo(player){
   if(!player.hasAttribute('src')) return;
   player.pause();
@@ -778,9 +908,11 @@ function detachVideo(player){
 }
 function stopVideo(failed=false){
   if(document.fullscreenElement===video) document.exitFullscreen().catch(()=>{});
-  video.onerror=video.onloadeddata=null;
+  video.onerror=video.onloadeddata=video.onloadedmetadata=null;
   detachVideo(video);
+  turnElement(video,0);
   video.hidden=true;
+  $('orient').hidden=true;
   $('videoError').hidden=!failed;
   stage.classList.toggle('is-video',failed);
 }
@@ -791,18 +923,27 @@ for(const event of ['play','pause','seeked']){
     if(document.activeElement===video && !document.fullscreenElement) stage.focus({preventScroll:true});
   });
 }
-async function showVideo(item,seq){
+async function showVideo(item,seq,resume){
   stage.classList.add('is-video');
   function failed(){
     if(seq===showSeq) stopVideo(true);
   }
   try{
-    const file=await item.handle.getFile();
+    const source=await videoSource(item,item.rot);
     if(seq!==showSeq) return;
     video.onerror=failed;
+    video.onloadedmetadata=()=>{
+      if(seq!==showSeq || !video.videoWidth) return;
+      turnElement(video,remainingTurns(video,source));
+      $('orient').hidden=false;
+      if(resume){
+        video.currentTime=resume.time;
+        if(resume.playing) togglePlayback();
+      }
+    };
     video.onloadeddata=()=>{ if(!video.videoWidth) failed(); };
     video.hidden=false;
-    video.src=URL.createObjectURL(file);
+    video.src=URL.createObjectURL(source.blob);
   }catch(_){ failed(); }
 }
 function togglePlayback(){
@@ -814,7 +955,7 @@ function togglePlayback(){
 // Keep a single small still per clip. Release the temporary decoder and the
 // file URL even for unsupported formats or a stalled read.
 async function videoThumb(item){
-  const file=await item.handle.getFile();
+  const source=await videoSource(item);
   const v=document.createElement('video');
   v.muted=true; v.playsInline=true;
   let timeout;
@@ -829,14 +970,18 @@ async function videoThumb(item){
       v.onseeked=resolve;
       v.onerror=reject;
       timeout=setTimeout(reject,8000);
-      v.src=URL.createObjectURL(file);
+      v.src=URL.createObjectURL(source.blob);
     });
     if(!v.videoWidth||!v.videoHeight) return null;
     const cv=document.createElement('canvas');
     const scale=Math.min(1,320/Math.max(v.videoWidth,v.videoHeight));
-    cv.width=Math.max(1,Math.round(v.videoWidth*scale));
-    cv.height=Math.max(1,Math.round(v.videoHeight*scale));
-    cv.getContext('2d').drawImage(v,0,0,cv.width,cv.height);
+    const w=Math.max(1,Math.round(v.videoWidth*scale)), h=Math.max(1,Math.round(v.videoHeight*scale));
+    const q=remainingTurns(v,source);
+    cv.width=q%2?h:w; cv.height=q%2?w:h;
+    const ctx=cv.getContext('2d');
+    ctx.translate(cv.width/2,cv.height/2);
+    ctx.rotate(q*Math.PI/2);
+    ctx.drawImage(v,-w/2,-h/2,w,h);
     item.duration=v.duration;
     const frame=await new Promise(r=>cv.toBlob(r,'image/jpeg',.82));
     return frame && URL.createObjectURL(frame);
@@ -1078,11 +1223,7 @@ async function loadThumb(item,el){
   im.draggable=false;
   im.decoding='async';
   im.src=url;
-  if(!clip){
-    const q=effectiveRot(item);
-    if(q) im.style.transform=`rotate(${q*90}deg)`;
-    if(q%2) im.className='quarter-turn';
-  }
+  turnElement(im,clip?(item.rot||0):effectiveRot(item));
   el.querySelector('.ph')?.replaceWith(im);
 }
 
@@ -1456,8 +1597,20 @@ $('help').onclick=e=>{ if(e.target===$('help')) $('help').classList.remove('open
 
 /* ---------- manual orientation tool ---------- */
 function rotate(dir){
-  if(!items.length||viewGrid||items[cur].kind==='video') return;
+  if(!items.length||viewGrid) return;
   const item=items[cur];
+  if(item.kind==='video'){
+    if(video.hidden || !video.videoWidth) return;
+    item.rot=((item.rot||0)+dir+4)%4;
+    for(const el of [item.el,item.gcell]){
+      const img=el?.querySelector('img');
+      if(img) turnElement(img,item.rot);
+    }
+    const resume={time:video.currentTime,playing:!video.paused};
+    stopVideo();
+    showVideo(item,++showSeq,resume);
+    return;
+  }
   if(rotLock) rotLockVal=(rotLockVal+dir+4)%4;
   else item.rot=(((item.rot||0)+dir)%4+4)%4;
   buildFilmstrip();           // re-render thumbnails at the new orientation

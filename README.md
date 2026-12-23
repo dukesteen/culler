@@ -9,8 +9,9 @@ without uploading anything. Files never leave your disk.
 - Uses the camera's small thumbnails for Canon CR2 and CR3 (RAW and C-RAW)
   and prepares nearby photo previews for faster arrow-key navigation.
 - Shows video frames and durations in the filmstrip and grid. In single view,
-  the arrow keys start each video automatically with sound off. Use the
-  player controls to unmute the current clip. Playback stops when you leave it.
+  videos autoplay muted when you navigate with the arrow keys or advance
+  with **P** (pick) or **X** (reject). Use the player controls to unmute
+  the current clip. Playback stops when you leave it.
 - Auto-rotates MP4 and MOV previews using movie or track rotation and
   embedded Canon orientation data. If a clip has no orientation information,
   use **R** or **Shift+R**. Each adjustment lasts for the current folder

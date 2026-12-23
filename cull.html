@@ -249,8 +249,8 @@
   <div class="card">
     <h2>Keyboard</h2>
     <dl>
-      <kbd>P</kbd><dd>Flag as pick</dd>
-      <kbd>X</kbd><dd>Flag as reject</dd>
+      <kbd>P</kbd><dd>Pick and advance in single view</dd>
+      <kbd>X</kbd><dd>Reject and advance in single view</dd>
       <kbd>U / 0</kbd><dd>Remove flag</dd>
       <kbd>← / →</kbd><dd>Previous / next file · videos autoplay muted in single view</dd>
       <kbd>Space</kbd><dd>Play or pause a video · toggle zoom on a photo</dd>
@@ -1176,8 +1176,8 @@ function setFlag(f){
   refreshThumbState(item);
   if(item.gcell) refreshCellState(item);
   updateCounts();
-  // auto-advance after flagging in loupe view (Lightroom-style)
-  if(!viewGrid) show(cur+1);
+  // Picking or rejecting advances just like Right Arrow.
+  if(!viewGrid) show(cur+1,{autoplay:f!==0});
 }
 
 function updateCounts(){
